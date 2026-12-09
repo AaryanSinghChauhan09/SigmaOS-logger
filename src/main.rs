@@ -63,7 +63,7 @@ fn main() -> ExitCode {
     let argv: Vec<String> = env::args().skip(1).collect();
     while i < argv.len() {
         let a = &argv[i];
-        let mut take = |i: &mut usize| -> Option<String> {
+        let take = |i: &mut usize| -> Option<String> {
             *i += 1;
             argv.get(*i).cloned()
         };
