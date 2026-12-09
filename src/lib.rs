@@ -1,470 +1,338 @@
-//! SigmaOS-logger — syslog client: /dev/log unix datagram + UDP 514
+//! SigmaOS-logger — syslog(3) client (util-linux/logger).
 //!
-//! Part of the SigmaOS multi-repository component ecosystem. This crate
-//! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
+//! Sends log messages to the local syslog socket (`/dev/log`,
+//! RFC 3164 format) or a remote server (`-n`, RFC 5424 over UDP/TCP).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::net::{TcpStream, UdpSocket};
+use std::os::unix::net::UnixDatagram;
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 /// Errors raised by this component.
 #[derive(Debug, thiserror::Error)]
 pub enum ComponentError {
-    /// The requested operation is not supported by this component yet.
-    #[error("unsupported operation: {0}")]
-    Unsupported(&'static str),
-    /// A component with this name is already registered.
-    #[error("duplicate component: {0}")]
-    Duplicate(String),
-    /// A declared dependency is not present in the registry.
-    #[error("missing dependency '{dep}' required by '{component}'")]
-    MissingDependency {
-        /// The component that declared the dependency.
-        component: String,
-        /// The dependency name that could not be resolved.
-        dep: String,
-    },
-    /// The declared dependencies form a cycle and cannot be ordered.
-    #[error("dependency cycle detected involving '{0}'")]
-    DependencyCycle(String),
-    /// The named component is not registered.
-    #[error("unknown component: {0}")]
-    UnknownComponent(String),
+    /// I/O failure.
+    #[error("{0}")]
+    Io(#[from] io::Error),
+    /// Bad option/value.
+    #[error("{0}")]
+    Usage(String),
 }
 
-/// Result alias for component operations.
+/// Result alias.
 pub type ComponentResult<T> = Result<T, ComponentError>;
 
-/// The lifecycle contract every SigmaOS component fulfils.
-///
-/// Depending on this trait (rather than a concrete type) is what lets the hub
-/// and other components treat any component polymorphically — interface
-/// segregation + dependency inversion in one place.
-pub trait ComponentLifecycle {
-    /// Initialise the component. Returns `Ok(())` once ready.
-    fn init(&mut self) -> ComponentResult<()>;
-    /// Run the component's primary operation.
-    fn run(&self) -> ComponentResult<()>;
-    /// Release resources. Must be idempotent and safe to call when not ready.
-    fn shutdown(&mut self) -> ComponentResult<()>;
-    /// Whether the component has completed [`ComponentLifecycle::init`].
-    fn is_ready(&self) -> bool;
+const FACILITIES: [(&str, u8); 20] = [
+    ("kern", 0),
+    ("user", 1),
+    ("mail", 2),
+    ("daemon", 3),
+    ("auth", 4),
+    ("syslog", 5),
+    ("lpr", 6),
+    ("news", 7),
+    ("uucp", 8),
+    ("cron", 9),
+    ("authpriv", 10),
+    ("ftp", 11),
+    ("local0", 16),
+    ("local1", 17),
+    ("local2", 18),
+    ("local3", 19),
+    ("local4", 20),
+    ("local5", 21),
+    ("local6", 22),
+    ("local7", 23),
+];
+
+const SEVERITIES: [(&str, u8); 8] = [
+    ("emerg", 0),
+    ("alert", 1),
+    ("crit", 2),
+    ("err", 3),
+    ("warning", 4),
+    ("notice", 5),
+    ("info", 6),
+    ("debug", 7),
+];
+
+/// Parse `facility.severity`, `facility`, `severity`, or numeric PRI.
+pub fn parse_priority(s: &str) -> ComponentResult<u8> {
+    if let Ok(n) = s.parse::<u8>() {
+        if n <= 191 {
+            return Ok(n);
+        }
+        return Err(ComponentError::Usage(format!("invalid priority '{s}'")));
+    }
+    let (fac, sev) = match s.split_once('.') {
+        Some((f, v)) => (f, Some(v)),
+        None => (s, None),
+    };
+    let f = FACILITIES
+        .iter()
+        .find(|(n, _)| *n == fac)
+        .map(|(_, v)| *v)
+        .ok_or_else(|| ComponentError::Usage(format!("unknown facility '{fac}'")))?;
+    let sev_v = match sev {
+        Some(v) => SEVERITIES
+            .iter()
+            .find(|(n, _)| *n == v)
+            .map(|(_, x)| *x)
+            .ok_or_else(|| ComponentError::Usage(format!("unknown severity '{v}'")))?,
+        None => 5, // notice
+    };
+    Ok(f * 8 + sev_v)
 }
 
-/// A handle to an initialised component instance.
-#[derive(Debug, Default, Clone)]
-pub struct Component {
-    initialised: bool,
+/// Hostname from `/proc/sys/kernel/hostname` (fallback "localhost").
+pub fn hostname() -> String {
+    fs::read_to_string("/proc/sys/kernel/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "localhost".into())
 }
 
-impl Component {
-    /// Create a new, uninitialised component handle.
-    pub fn new() -> Self {
-        Self::default()
-    }
+/// Current uid name for the default tag.
+pub fn default_tag() -> String {
+    std::env::var("USER").unwrap_or_else(|_| "unknown".into())
 }
 
-impl ComponentLifecycle for Component {
-    fn init(&mut self) -> ComponentResult<()> {
-        self.initialised = true;
-        Ok(())
-    }
+// ---- minimal civil-time + TZif local offset (same approach as `last`) ----
 
-    fn run(&self) -> ComponentResult<()> {
-        if !self.initialised {
-            return Err(ComponentError::Unsupported("not initialised"));
-        }
-        Ok(())
-    }
-
-    fn shutdown(&mut self) -> ComponentResult<()> {
-        self.initialised = false;
-        Ok(())
-    }
-
-    fn is_ready(&self) -> bool {
-        self.initialised
-    }
+fn be32(b: &[u8], o: usize) -> u32 {
+    u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]])
+}
+fn be64(b: &[u8], o: usize) -> i64 {
+    i64::from_be_bytes(b[o..o + 8].try_into().unwrap())
 }
 
-/// Owns a set of [`ComponentLifecycle`] implementations and drives them in
-/// dependency order.
-///
-/// The registry only ever sees trait objects (`Box<dyn ComponentLifecycle>`),
-/// so any component — including components from other repositories — can be
-/// composed without the registry knowing their concrete types (dependency
-/// inversion). `init_all` topologically sorts by declared dependencies and
-/// `shutdown_all` tears down in reverse order; both fail fast on missing
-/// dependencies or cycles rather than booting a half-wired system.
-#[derive(Default)]
-pub struct ComponentRegistry {
-    /// name -> component instance
-    components: std::collections::BTreeMap<String, Box<dyn ComponentLifecycle>>,
-    /// name -> names this component declared it depends on
-    dependencies: std::collections::BTreeMap<String, Vec<String>>,
+fn tz_offset(secs: i64) -> i64 {
+    use std::sync::OnceLock;
+    static OFF: OnceLock<Option<(Vec<i64>, Vec<u8>, Vec<i64>)>> = OnceLock::new();
+    let data = OFF.get_or_init(|| {
+        let d = fs::read("/etc/localtime").ok()?;
+        if d.len() < 44 || &d[0..4] != b"TZif" {
+            return None;
+        }
+        let ver = d[4];
+        let tc = be32(&d, 32) as usize; // timecnt (offset 32 in header)
+        let tyc = be32(&d, 36) as usize; // typecnt
+        let lc = be32(&d, 28) as usize; // leapcnt
+        let scc = be32(&d, 24) as usize; // isstdcnt
+        let icc = be32(&d, 20) as usize; // isutcnt
+        let chc = be32(&d, 40) as usize; // charcnt
+        if ver == 0 {
+            return parse_tz_block(&d, 44, tc, tyc, lc, scc, icc, chc, false);
+        }
+        let v1 = tc * 5 + tyc * 6 + chc + lc * 8 + scc + icc;
+        let h2 = 44 + v1;
+        if d.len() < h2 + 44 {
+            return parse_tz_block(&d, 44, tc, tyc, lc, scc, icc, chc, false);
+        }
+        let tc2 = be32(&d, h2 + 32) as usize;
+        let ty2 = be32(&d, h2 + 36) as usize;
+        let lc2 = be32(&d, h2 + 28) as usize;
+        let sc2 = be32(&d, h2 + 24) as usize;
+        let ic2 = be32(&d, h2 + 20) as usize;
+        let ch2 = be32(&d, h2 + 40) as usize;
+        parse_tz_block(&d, h2 + 44, tc2, ty2, lc2, sc2, ic2, ch2, true)
+    });
+    let Some((times, idx, offs)) = data else {
+        return 0;
+    };
+    if offs.is_empty() {
+        return 0;
+    }
+    let pos = times.partition_point(|&x| x <= secs);
+    let ti = if pos == 0 {
+        idx.first().copied().unwrap_or(0) as usize
+    } else {
+        idx[pos - 1] as usize
+    };
+    offs.get(ti).copied().unwrap_or(0)
 }
 
-impl ComponentRegistry {
-    /// Create an empty registry.
-    pub fn new() -> Self {
-        Self::default()
+fn parse_tz_block(
+    d: &[u8],
+    mut off: usize,
+    timecnt: usize,
+    typecnt: usize,
+    leapcnt: usize,
+    stdcnt: usize,
+    isutcnt: usize,
+    charcnt: usize,
+    wide: bool,
+) -> Option<(Vec<i64>, Vec<u8>, Vec<i64>)> {
+    let tsz = if wide { 8 } else { 4 };
+    let mut times = Vec::with_capacity(timecnt);
+    for _ in 0..timecnt {
+        times.push(if wide {
+            be64(d, off)
+        } else {
+            i64::from(i32::from_be_bytes(d[off..off + 4].try_into().unwrap()))
+        });
+        off += tsz;
     }
-
-    /// Register `component` under `name`.
-    ///
-    /// `depends_on` lists the *names* of other components that must be
-    /// initialised first. Dependencies may be registered after this call —
-    /// ordering is resolved lazily by [`ComponentRegistry::init_all`].
-    pub fn register(
-        &mut self,
-        name: impl Into<String>,
-        depends_on: &[&str],
-        component: impl ComponentLifecycle + 'static,
-    ) -> ComponentResult<()> {
-        let name = name.into();
-        if self.components.contains_key(&name) {
-            return Err(ComponentError::Duplicate(name));
-        }
-        self.dependencies.insert(
-            name.clone(),
-            depends_on.iter().map(|d| (*d).to_string()).collect(),
-        );
-        self.components.insert(name, Box::new(component));
-        Ok(())
+    let idx: Vec<u8> = d[off..off + timecnt].to_vec();
+    off += timecnt;
+    let mut offs = Vec::with_capacity(typecnt);
+    for _ in 0..typecnt {
+        offs.push(i64::from(i32::from_be_bytes(
+            d[off..off + 4].try_into().unwrap(),
+        )));
+        off += 6;
     }
-
-    /// Borrow a registered component by name.
-    pub fn get(&self, name: &str) -> Option<&dyn ComponentLifecycle> {
-        self.components.get(name).map(|c| c.as_ref())
-    }
-
-    /// Number of registered components.
-    pub fn len(&self) -> usize {
-        self.components.len()
-    }
-
-    /// Whether the registry is empty.
-    pub fn is_empty(&self) -> bool {
-        self.components.is_empty()
-    }
-
-    /// Compute dependency-safe init order via DFS with cycle detection.
-    fn init_order(&self) -> ComponentResult<Vec<String>> {
-        let mut order = Vec::with_capacity(self.components.len());
-        let mut state: std::collections::BTreeMap<&str, u8> = std::collections::BTreeMap::new(); // 0=unvisited 1=in-stack 2=done
-
-        fn visit<'a>(
-            name: &'a str,
-            deps: &'a std::collections::BTreeMap<String, Vec<String>>,
-            state: &mut std::collections::BTreeMap<&'a str, u8>,
-            order: &mut Vec<String>,
-        ) -> ComponentResult<()> {
-            match state.get(name).copied().unwrap_or(0) {
-                2 => return Ok(()),
-                1 => return Err(ComponentError::DependencyCycle(name.to_string())),
-                _ => {}
-            }
-            state.insert(name, 1);
-            if let Some(list) = deps.get(name) {
-                for dep in list {
-                    if !deps.contains_key(dep) {
-                        return Err(ComponentError::MissingDependency {
-                            component: name.to_string(),
-                            dep: dep.clone(),
-                        });
-                    }
-                    visit(dep, deps, state, order)?;
-                }
-            }
-            state.insert(name, 2);
-            order.push(name.to_string());
-            Ok(())
-        }
-
-        for name in self.components.keys() {
-            visit(name, &self.dependencies, &mut state, &mut order)?;
-        }
-        Ok(order)
-    }
-
-    /// Initialise every component in dependency order.
-    ///
-    /// Fails fast: if any component fails to init, already-initialised
-    /// components are shut down (reverse order) before the error returns,
-    /// so the registry never reports a half-ready fleet.
-    pub fn init_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut done = 0usize;
-        for name in &order {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.init() {
-                    // Roll back what we started, newest first.
-                    for prev in order[..done].iter().rev() {
-                        if let Some(p) = self.components.get_mut(prev) {
-                            let _ = p.shutdown();
-                        }
-                    }
-                    return Err(e);
-                }
-                done += 1;
-            }
-        }
-        Ok(())
-    }
-
-    /// Shut down every component in reverse dependency order.
-    ///
-    /// Individual shutdown failures are collected and reported as
-    /// [`ComponentError::Unsupported`]; shutdown is best-effort because a
-    /// component may already be partially torn down.
-    pub fn shutdown_all(&mut self) -> ComponentResult<()> {
-        let order = self.init_order()?;
-        let mut first_err = None;
-        for name in order.iter().rev() {
-            if let Some(c) = self.components.get_mut(name) {
-                if let Err(e) = c.shutdown() {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
-            }
-        }
-        match first_err {
-            Some(e) => Err(e),
-            None => Ok(()),
-        }
-    }
+    off += charcnt + leapcnt * (if wide { 12 } else { 8 }) + stdcnt + isutcnt;
+    let _ = off;
+    Some((times, idx, offs))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+fn civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86400);
+    let rem = secs.rem_euclid(86400);
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = if m <= 2 { y + 1 } else { y };
+    (
+        year,
+        m,
+        d,
+        (rem / 3600) as u32,
+        ((rem % 3600) / 60) as u32,
+        (rem % 60) as u32,
+    )
+}
 
-    // Arrange-Act-Assert
-    #[test]
-    fn init_marks_component_ready() {
-        // Arrange
-        let mut c = Component::new();
-        assert!(!c.is_ready());
+const MONTHS3: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
-        // Act
-        c.init().unwrap();
+/// RFC 3164 timestamp `Dec  9 18:20:48` (local).
+pub fn rfc3164_time(secs: i64, _usec: i64) -> String {
+    let lt = secs + tz_offset(secs);
+    let (_y, m, d, h, mi, s) = civil(lt);
+    format!(
+        "{} {:2} {:02}:{:02}:{:02}",
+        MONTHS3[(m - 1) as usize],
+        d,
+        h,
+        mi,
+        s
+    )
+}
 
-        // Assert
-        assert!(c.is_ready());
-    }
+/// RFC 5424 timestamp `2026-12-09T18:20:48.245248+05:30` (local).
+pub fn rfc5424_time(secs: i64, usec: i64) -> String {
+    let off = tz_offset(secs);
+    let lt = secs + off;
+    let (y, m, d, h, mi, s) = civil(lt);
+    let sign = if off < 0 { '-' } else { '+' };
+    let ao = off.abs();
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:06}{}{:02}:{:02}",
+        y,
+        m,
+        d,
+        h,
+        mi,
+        s,
+        usec.rem_euclid(1_000_000),
+        sign,
+        ao / 3600,
+        (ao % 3600) / 60
+    )
+}
 
-    #[test]
-    fn run_requires_init() {
-        // Arrange
-        let c = Component::new();
+/// RFC 3164 syslog line for the local socket.
+pub fn rfc3164_line(pri: u8, tag: &str, msg: &str) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "<{}>{} {}[{}]: {}",
+        pri,
+        rfc3164_time(now.as_secs() as i64, now.subsec_micros() as i64),
+        tag,
+        std::process::id(),
+        msg
+    )
+}
 
-        // Act
-        let res = c.run();
+/// RFC 5424 syslog line for remote servers.
+pub fn rfc5424_line(pri: u8, tag: &str, msg: &str) -> String {
+    rfc5424_line_ex(pri, tag, "-", "-", msg)
+}
 
-        // Assert
-        assert!(res.is_err());
-    }
+/// RFC 5424 line with explicit PROCID and MSGID fields.
+pub fn rfc5424_line_ex(pri: u8, tag: &str, procid: &str, msgid: &str, msg: &str) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    format!(
+        "<{}>1 {} {} {} {} {} [timeQuality tzKnown=\"1\" isSynced=\"0\"] {}",
+        pri,
+        rfc5424_time(now.as_secs() as i64, now.subsec_micros() as i64),
+        hostname(),
+        tag,
+        procid,
+        msgid,
+        msg
+    )
+}
 
-    #[test]
-    fn shutdown_resets_readiness() {
-        // Arrange
-        let mut c = Component::new();
-        c.init().unwrap();
-        assert!(c.is_ready());
+/// Send one datagram to the local syslog socket.
+pub fn send_local(line: &str, socket: &Path) -> ComponentResult<()> {
+    let sock = UnixDatagram::unbound()?;
+    sock.send_to(line.as_bytes(), socket)?;
+    Ok(())
+}
 
-        // Act
-        c.shutdown().unwrap();
+/// Send one datagram to a remote UDP syslog server.
+pub fn send_udp(line: &str, server: &str, port: u16) -> ComponentResult<()> {
+    let s = UdpSocket::bind("0.0.0.0:0")?;
+    s.send_to(line.as_bytes(), format!("{server}:{port}"))?;
+    Ok(())
+}
 
-        // Assert
-        assert!(!c.is_ready());
-        assert!(c.run().is_err());
-    }
+/// Send one message over TCP (RFC 6587 octet-counted? plain line).
+pub fn send_tcp(line: &str, server: &str, port: u16) -> ComponentResult<()> {
+    let mut s = TcpStream::connect(format!("{server}:{port}"))?;
+    s.write_all(line.as_bytes())?;
+    s.write_all(b"\n")?;
+    Ok(())
+}
 
-    // Polymorphism: any ComponentLifecycle can be driven through the trait.
-    #[test]
-    fn lifecycle_works_through_trait_object() {
-        // Arrange
-        let mut c: Box<dyn ComponentLifecycle> = Box::new(Component::new());
-
-        // Act + Assert
-        assert!(!c.is_ready());
-        c.init().unwrap();
-        assert!(c.is_ready());
-        c.run().unwrap();
-        c.shutdown().unwrap();
-        assert!(!c.is_ready());
-    }
-
-    // ── ComponentRegistry ────────────────────────────────────────────────────
-
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    /// Test double that records lifecycle calls into a shared log.
-    struct RecordingComponent {
-        log: Rc<RefCell<Vec<String>>>,
-        tag: &'static str,
-        fail_init: bool,
-    }
-
-    impl RecordingComponent {
-        fn new(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: false,
-            }
+/// Collect log messages: file lines, stdin lines, or argv message.
+pub fn collect_messages(
+    file: Option<&Path>,
+    args_msg: Option<&str>,
+) -> ComponentResult<Vec<String>> {
+    if let Some(p) = file {
+        let f = fs::File::open(p)?;
+        let mut out = Vec::new();
+        for line in io::BufReader::new(f).lines() {
+            out.push(line?);
         }
-        fn failing(tag: &'static str, log: &Rc<RefCell<Vec<String>>>) -> Self {
-            Self {
-                log: log.clone(),
-                tag,
-                fail_init: true,
-            }
-        }
+        return Ok(out);
     }
-
-    impl ComponentLifecycle for RecordingComponent {
-        fn init(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("init:{}", self.tag));
-            if self.fail_init {
-                return Err(ComponentError::Unsupported("forced init failure"));
-            }
-            Ok(())
-        }
-        fn run(&self) -> ComponentResult<()> {
-            Ok(())
-        }
-        fn shutdown(&mut self) -> ComponentResult<()> {
-            self.log.borrow_mut().push(format!("shutdown:{}", self.tag));
-            Ok(())
-        }
-        fn is_ready(&self) -> bool {
-            true
-        }
+    if let Some(m) = args_msg {
+        return Ok(vec![m.to_string()]);
     }
-
-    #[test]
-    fn registry_inits_in_dependency_order() {
-        // Arrange — consumer registered BEFORE its dependency to prove
-        // ordering comes from declarations, not registration sequence.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::new("consumer", &log),
-        )
-        .unwrap();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-
-        // Act
-        reg.init_all().unwrap();
-
-        // Assert
-        assert_eq!(
-            *log.borrow(),
-            vec!["init:provider".to_string(), "init:consumer".to_string()]
-        );
+    let stdin = io::stdin();
+    let mut out = Vec::new();
+    for line in stdin.lock().lines() {
+        out.push(line?);
     }
-
-    #[test]
-    fn registry_shutdown_runs_in_reverse_order() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("a", &[], RecordingComponent::new("a", &log))
-            .unwrap();
-        reg.register("b", &["a"], RecordingComponent::new("b", &log))
-            .unwrap();
-        reg.init_all().unwrap();
-        log.borrow_mut().clear();
-
-        // Act
-        reg.shutdown_all().unwrap();
-
-        // Assert — b depends on a, so b shuts down first
-        assert_eq!(
-            *log.borrow(),
-            vec!["shutdown:b".to_string(), "shutdown:a".to_string()]
-        );
-    }
-
-    #[test]
-    fn registry_rejects_missing_dependency() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("app", &["ghost"], RecordingComponent::new("app", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::MissingDependency { .. })));
-    }
-
-    #[test]
-    fn registry_rejects_dependency_cycle() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("x", &["y"], RecordingComponent::new("x", &log))
-            .unwrap();
-        reg.register("y", &["x"], RecordingComponent::new("y", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::DependencyCycle(_))));
-    }
-
-    #[test]
-    fn registry_rejects_duplicate_names() {
-        // Arrange
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("dup", &[], RecordingComponent::new("dup", &log))
-            .unwrap();
-
-        // Act
-        let res = reg.register("dup", &[], RecordingComponent::new("dup2", &log));
-
-        // Assert
-        assert!(matches!(res, Err(ComponentError::Duplicate(_))));
-    }
-
-    #[test]
-    fn registry_rolls_back_partial_init_on_failure() {
-        // Arrange — provider inits fine, consumer fails: provider must be
-        // shut down so the fleet is not left half-ready.
-        let log = Rc::new(RefCell::new(Vec::new()));
-        let mut reg = ComponentRegistry::new();
-        reg.register("provider", &[], RecordingComponent::new("provider", &log))
-            .unwrap();
-        reg.register(
-            "consumer",
-            &["provider"],
-            RecordingComponent::failing("consumer", &log),
-        )
-        .unwrap();
-
-        // Act
-        let res = reg.init_all();
-
-        // Assert
-        assert!(res.is_err());
-        assert_eq!(
-            *log.borrow(),
-            vec![
-                "init:provider".to_string(),
-                "init:consumer".to_string(),
-                "shutdown:provider".to_string(),
-            ]
-        );
-    }
+    Ok(out)
 }
