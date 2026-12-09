@@ -1,20 +1,24 @@
 [package]
-name = "logger"
+name = "sigmaos-logger"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
 authors = ["SigmaOS Contributors"]
 description = "SigmaOS component: logger"
-repository = "https://github.com/AaryanSinghChauhan09/logger"
+repository = "https://github.com/AaryanSinghChauhan09/SigmaOS-logger"
 license = "GPL-3.0-or-later"
 keywords = ["sigmaos", "os", "systems"]
 categories = ["os"]
 publish = false
 
 [lib]
-name = "logger_lib"
+name = "sigmaos_logger"
 path = "src/lib.rs"
 crate-type = ["rlib"]
+
+[[bin]]
+name = "logger"
+path = "src/main.rs"
 
 [dependencies]
 thiserror = "1.0"

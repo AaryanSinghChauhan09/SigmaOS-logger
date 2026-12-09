@@ -1,5 +1,5 @@
 [component]
-name = "logger"
+name = "SigmaOS-logger"
 tier = 2
 stability = "scaffold"
 language = "rust"

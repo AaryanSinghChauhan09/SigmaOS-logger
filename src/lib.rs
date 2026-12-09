@@ -1,4 +1,4 @@
-//! logger — syslog client: /dev/log unix datagram + UDP 514
+//! SigmaOS-logger — syslog client: /dev/log unix datagram + UDP 514
 //!
 //! Part of the SigmaOS multi-repository component ecosystem. This crate
 //! declares its interface in `COMPONENT.toml` (`provides` / `depends_on`).
