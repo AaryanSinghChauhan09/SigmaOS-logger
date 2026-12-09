@@ -11,12 +11,12 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Implementation:** Rust crate — 2 source file(s), ~518 LOC
 - **Language:** rust · **Maturity:** Scaffold
 - **Tests:** `tests/` present · **CI workflows:** 2
-- **Last commit:** feat: logger — syslog client, RFC3164 local + RFC5424 remote verified vs util-linux (2026-12-09)
-- **Working tree:** 3 uncommitted change(s)
+- **Last commit:** chore: fleet files (AGENTS/tools-sigmaos/status) + final fixes (2026-12-09)
+- **Working tree:** clean
 
 ## Connection status
 
-- **Origin:** https://github.com/AaryanSinghChauhan09/logger.git
+- **Origin:** https://github.com/AaryanSinghChauhan09/SigmaOS-logger.git
 - **Unpushed commits:** 0
 - **Registry:** declared in COMPONENTS.toml
 - **Interconnect:** `tools-sigmaos.sh` present
