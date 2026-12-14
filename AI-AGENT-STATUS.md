@@ -10,9 +10,9 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 - **Description:** syslog client: /dev/log unix datagram + UDP 514
 - **Implementation:** Rust crate — 2 source file(s), ~518 LOC
 - **Language:** rust · **Maturity:** Scaffold
-- **Tests:** `tests/` present · **CI workflows:** 2
-- **Last commit:** chore: fleet files (AGENTS/tools-sigmaos/status) + final fixes (2026-12-09)
-- **Working tree:** 1 uncommitted change(s)
+- **Tests:** `tests/` present · **CI workflows:** 3
+- **Last commit:** docs: add current working and connection status (2026-12-12)
+- **Working tree:** clean
 
 ## Connection status
 
