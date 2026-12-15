@@ -3,15 +3,16 @@
 ## Component
 
 - **Name:** SigmaOS-logger
-- **Description:** syslog client: /dev/log unix datagram + UDP 514
+- **Description:** syslog(1) client: /dev/log unix socket, remote UDP/TCP RFC 5424/3164/6587, journald entries
 - **Manifest:** `COMPONENT.toml`
 - **Agent rules:** `AGENTS.md`
 
 ## Working status
 
-- Implementation: Rust crate (`src/lib.rs` + `src/main.rs`), real working code — no stubs.
-- Verification gates: `cargo build`, `cargo test`, `cargo clippy -- -D warnings`, `cargo fmt --check`.
-- Tests: AAA-pattern integration tests under `tests/`; where the component mirrors a standard Unix tool, output is verified byte-identical against the reference implementation.
+- Implementation: complete Rust port of the reference `logger` — lib engine (`src/lib.rs`), getopt_long-compatible CLI (`src/main.rs`), isolated libc FFI (`src/ffi.rs`).
+- Verification gates: `cargo build`, `cargo test` (28/28), `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check` — all clean.
+- Differential verification vs util-linux `logger` 2.39.3: byte-identical datagrams/streams over UDP, TCP and unix sockets; identical stderr diagnostics and exit codes across priorities (`pencode` glibc CODE tables), `-S` strtosize parsing, `--id` strtoul rules, SD-ID/SD-PARAM validation, `--prio-prefix`, stdin/file line handling (incl. NUL truncation and blank-line rules), getopt error text, and journald entries.
+- Known gap: `SCM_CREDENTIALS` pid override for `--id` over unix sockets requires root; not implemented.
 
 ## Contract
 

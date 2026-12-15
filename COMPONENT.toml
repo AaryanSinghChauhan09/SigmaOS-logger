@@ -1,10 +1,10 @@
 [component]
 name = "SigmaOS-logger"
 tier = 2
-stability = "scaffold"
+stability = "beta"
 language = "rust"
 license = "GPL-3.0-or-later"
-description = "syslog client: /dev/log unix datagram + UDP 514"
+description = "syslog(1) client: /dev/log unix socket, remote UDP/TCP RFC 5424/3164/6587, journald entries"
 upstream = []
 
 [contract]
@@ -12,6 +12,6 @@ provides = ["logger"]
 depends_on = []
 
 [maturity]
-status = "Scaffold"
-test_evidence = "Compiles and passes AAA unit tests"
-next_milestone = "Hardware and runtime integration"
+status = "Implemented"
+test_evidence = "cargo test 28/28; differential-verified vs util-linux logger 2.39.3 (UDP/TCP/unix wire formats, pencode, getopt errors, journald)"
+next_milestone = "SCM_CREDENTIALS pid override for root unix-socket logging"

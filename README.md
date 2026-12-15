@@ -1,6 +1,8 @@
 # logger
 
-syslog client: /dev/log unix datagram + UDP 514
+syslog client — enter messages into the system log. Faithful port of the
+`logger` tool: local `/dev/log` unix socket (datagram or stream), remote
+syslog over UDP/TCP, journald native-protocol entries.
 
 - **Category:** system
 - **Engine:** logger
@@ -8,15 +10,41 @@ syslog client: /dev/log unix datagram + UDP 514
 - **Language:** Rust
 - **Provides:** logger
 
-Part of the [SigmaOS](https://github.com/AaryanSinghChauhan09/SigmaOS)
-multi-repository component ecosystem.
+## Wire formats
+
+- Local (no `-n`): BSD-style `<pri>Mon dd HH:MM:SS tag[pid]: msg`
+- Remote default: RFC 5424 `<pri>1 <ts> <host> <app> <procid> <msgid> <SD> <msg>`
+- `--rfc3164`: obsolete BSD format with hostname
+- `--octet-count`: RFC 6587 octet counting (implied framing for TCP)
+- `--rfc5424=notime,notq,nohost`: field-snipping flags
+- `--sd-id`/`--sd-param`: RFC 5424 structured data elements
+- `--msgid`: MSGID field
+- `--journald[=<file>]`: journald FIELD=value entry (native protocol)
+
+## Options
+
+`-i/--id[=<id>]` (pid in PROCID/tag), `-f/--file`, `-e/--skip-empty`,
+`--no-act`, `-p/--priority` (`facility.severity`, bare severity, or
+numeric table values), `-s/--stderr`, `-S/--size` (strtosize suffixes),
+`-t/--tag`, `-n/--server`, `-P/--port` (service names ok), `-T/--tcp`,
+`-d/--udp`, `--prio-prefix` (`<pri>` line prefixes on stdin),
+`-u/--socket`, `--socket-errors[=on|off|auto]`, `-h/--help`, `-V/--version`.
+
+getopt_long semantics are reproduced: permutation, clustering,
+unique-prefix abbreviations, optional arguments.
 
 ## Build & Test
 
 ```sh
 cargo build
 cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
+
+Differential-verified against the reference `logger` (util-linux 2.39.3):
+byte-identical wire output over UDP/TCP/unix sockets, identical
+diagnostics and exit codes for the full option surface.
 
 ## Contract
 

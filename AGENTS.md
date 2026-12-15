@@ -19,3 +19,17 @@ cargo fmt --check
 - NO DEMO & NO STUB — real working code only.
 - Fidelity target: byte-identical observable behaviour vs the reference
   `logger` tool where applicable.
+
+## Component notes
+
+- Faithful port of the `logger` syslog client: local `/dev/log` unix
+  socket and remote UDP/TCP transports.
+- `src/lib.rs` is the engine (headers RFC 3164/5424/6587, priority
+  tables, structured data, stdin/file line loop, journald entries);
+  `src/main.rs` reproduces glibc `getopt_long` (permutation, clusters,
+  abbreviations, optional args) and all option handlers;
+  `src/ffi.rs` is the only `unsafe` module (getaddrinfo/socket/
+  connect, gethostname, getpwuid, localtime_r, strerror).
+- Differential contract: wire bytes and diagnostics must stay
+  byte-identical to the reference `logger` (util-linux 2.39.3);
+  verified over UDP/TCP/unix listeners and error paths.
