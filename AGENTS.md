@@ -33,3 +33,7 @@ cargo fmt --check
 - Differential contract: wire bytes and diagnostics must stay
   byte-identical to the reference `logger` (util-linux 2.39.3);
   verified over UDP/TCP/unix listeners and error paths.
+
+## Repository Skill
+
+- Read `.agents/skills/sigmaos-logger-maintenance/SKILL.md` before changing code, tests, manifests, or documentation.
