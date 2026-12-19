@@ -1,6 +1,6 @@
 ---
 name: sigmaos-logger-maintenance
-description: Maintain SigmaOS-logger (system): syslog(1) client: /dev/log unix socket, remote UDP/TCP RFC 5424/3164/6587, journald entries
+description: "Maintain SigmaOS-logger (system): syslog(1) client: /dev/log unix socket, remote UDP/TCP RFC 5424/3164/6587, journald entries"
 ---
 
 # SigmaOS-logger Maintenance & Parity Skill
