@@ -8,7 +8,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-logger
 - **Description:** syslog(1) client: /dev/log unix socket, remote UDP/TCP RFC 5424/3164/6587, journald entries
-- **Implementation:** Rust crate — 3 source file(s), ~2274 LOC
+- **Implementation:** Rust — 4 source file(s), ~2796 LOC + 1 shell script(s), ~4 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 3
 - **Last commit:** docs(contributing): replace stub with fleet-standard guide (2026-12-21)
