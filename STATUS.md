@@ -16,7 +16,7 @@
 
 ## Contract
 
-- Provides:  logger
+- Provides:  `logger`
 - Depends on:  
 - Interconnect hook: `tools-sigmaos.sh`
 
