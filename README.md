@@ -8,7 +8,7 @@ syslog over UDP/TCP, journald native-protocol entries.
 - **Engine:** logger
 - **Tier:** 2
 - **Language:** Rust
-- **Provides:** logger
+- **Provides:** `logger`
 
 ## Wire formats
 
