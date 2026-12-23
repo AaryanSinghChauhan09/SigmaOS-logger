@@ -8,7 +8,7 @@ description = "syslog(1) client: /dev/log unix socket, remote UDP/TCP RFC 5424/3
 upstream = []
 
 [contract]
-provides = ["logger"]
+provides = ["logger", "sigmaos-logger"]
 depends_on = []
 
 [maturity]
