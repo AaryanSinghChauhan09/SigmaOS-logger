@@ -1,6 +1,6 @@
 # logger
 
-syslog client — enter messages into the system log. Faithful port of the
+syslog client — enter messages into the system log. SigmaOS-native implementation of the
 `logger` tool: local `/dev/log` unix socket (datagram or stream), remote
 syslog over UDP/TCP, journald native-protocol entries.
 
