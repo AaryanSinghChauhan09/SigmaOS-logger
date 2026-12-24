@@ -11,7 +11,7 @@ Apply this skill when aligning `SigmaOS-logger` (`Networking, IPC & Protocols`) 
 
 - **Debian Benchmark:** Debian `NetworkManager` / `systemd-networkd` / `iproute2` / `nftables` clean separation
 - **Linux Mint Benchmark:** Linux Mint zero-config Wi-Fi/Bluetooth tray UX and offline-friendly diagnostics
-- **Contract:** `provides`: `logger` · `depends_on`: none
+- **Contract:** `provides`: `logger`, `sigmaos-logger` · `depends_on`: none
 
 ## 2. Packaging, FHS & Identity Rules
 
