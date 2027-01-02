@@ -1,6 +1,6 @@
 ## SigmaOS-logger
 
-- [Home](Home.md) — SigmaOS-logger Wiki
+- [Home](Home.md)
 - [logger_Wiki](logger_Wiki.md) — SigmaOS-logger Component Wiki
 
 ## Fleet
